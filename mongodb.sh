@@ -1,50 +1,94 @@
+
 #!/bin/bash
- DATE=$(date +%F)
- USERID=$(id -u)
- R="\e[31m"
- G="\e[32m"
- N="\e[0m"
- LOGFILE=/tmp/$0.log
- VALIDATE(){
-    if [ $1 -ne 0 ]
-    then
-        echo -e " $2... $R FAILURE $N"
-        exit 1 
-    else 
-        echo -e " $2... $G SUCCESS $N"
-    fi
- }
 
-if [ $USERID -ne 0 ]
-then 
-    echo -e " $R ERROR: Your are not the root user $N"
+# Roboshop MongoDB Installation
+
+LOGFILE="/tmp/mongodb.log"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+USERID=$(id -u)
+
+if [ "$USERID" -ne 0 ]; then
+    echo "ERROR: Please run this script as root"
     exit 1
-else 
-    echo -e " $G YOur are the root user $N"
-fi 
+else
+    echo "You are the root user"
+fi
 
-cp /home/centos/roboshop-shell/mongodb.repo /etc/yum.repos.d/mongo.repo &>>$LOGFILE
+# Copy MongoDB repository
 
-VALIDATE $? "Copying mangodb.repo"
+echo "Copying mongodb.repo..."
 
-dnf install mongodb-org -y &>>LOGFILE
+if cp "$SCRIPT_DIR/mongodb.repo" /etc/yum.repos.d/mongodb.repo &>> "$LOGFILE"; then
+    echo "Copying mongodb.repo... SUCCESS"
+else
+    echo "Copying mongodb.repo... FAILURE"
+    echo "Check $LOGFILE"
+    exit 1
+fi
 
-VALIDATE $? "Install mangodb"
+# Clean and refresh repository metadata
 
-systemctl enable mongod &>>LOGFILE
+echo "Cleaning yum cache..."
 
-VALIDATE $? "enable mangodb"
+dnf clean all &>> "$LOGFILE"
+dnf makecache &>> "$LOGFILE"
 
-systemctl start mongod &>>LOGFILE
+if [ $? -ne 0 ]; then
+    echo "Repository metadata refresh failed"
+    exit 1
+fi
 
-VALIDATE $? "start mangodb"
+# Install MongoDB
 
-sed -i 's/127.0.0.1/0.0.0.0/g' /etc/mongod.conf &>>LOGFILE
+echo "Installing MongoDB..."
 
-VALIDATE $? "remote access to mangodb"
+if dnf install mongodb-org -y &>> "$LOGFILE"; then
+    echo "MongoDB installation... SUCCESS"
+else
+    echo "MongoDB installation... FAILURE"
+    echo "Check $LOGFILE"
+    exit 1
+fi
 
-systemctl restart mongod  &>>LOGFILE
+# Enable MongoDB
 
+echo "Enabling MongoDB service..."
 
-VALIDATE $? "restart mangodb"
+systemctl enable mongod &>> "$LOGFILE"
 
+# Start MongoDB
+
+echo "Starting MongoDB service..."
+
+if systemctl start mongod &>> "$LOGFILE"; then
+    echo "MongoDB service started successfully"
+else
+    echo "MongoDB service startup failed"
+    systemctl status mongod -l --no-pager
+    exit 1
+fi
+
+# Configure MongoDB to listen on all interfaces
+
+echo "Updating MongoDB bind IP..."
+
+sed -i 's/^  bindIp: 127\.0\.0\.1/  bindIp: 0.0.0.0/' /etc/mongod.conf
+
+# Restart MongoDB
+
+if systemctl restart mongod; then
+    echo "MongoDB restart... SUCCESS"
+else
+    echo "MongoDB restart... FAILURE"
+    exit 1
+fi
+
+# Verify MongoDB
+
+if systemctl is-active --quiet mongod; then
+    echo "MongoDB installation completed successfully"
+else
+    echo "MongoDB is not running"
+    exit 1
+fi
