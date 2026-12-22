@@ -46,7 +46,7 @@ else
     run "Roboshop user creation" useradd --system --home /app --shell /sbin/nologin roboshop
 fi
 
-# Create app directory
+# Create application directory
 run "Creating app directory" mkdir -p /app
 
 # Download application
@@ -119,7 +119,7 @@ else
     exit 1
 fi
 
-# MySQL authentication
+# MySQL connection
 echo -ne "${Y}Testing MySQL connection.... ${N}"
 
 if mysql --connect-timeout=5 \
@@ -129,9 +129,8 @@ if mysql --connect-timeout=5 \
     -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
     echo -e "${G}SUCCESS${N}"
 else
-    echo -e "${R}FAILURE: MySQL authentication failed${N}"
-    echo -e "${Y}MySQL error details:${N}"
-    tail -n 10 "$LOGFILE"
+    echo -e "${R}FAILURE: MySQL authentication or host permission issue${N}"
+    tail -n 5 "$LOGFILE"
     exit 1
 fi
 
