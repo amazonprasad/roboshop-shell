@@ -1,113 +1,132 @@
+
 #!/bin/bash
+
+# Roboshop Catalogue Installation
+
 DATE=$(date +%F)
-SCRIPT_NAME=$0
-LOGFILE=/tmp/$SCRIPT_NAME-$DATE.log
-IDUSER=$(id -u)
-Mongodb_Host=mongodb.manacars.shop
+SCRIPT_NAME=$(basename "$0")
+LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Colours
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
+# MongoDB hostname
+MONGODB_HOST="mongodb.manacars.shop"
 
-
-VALIDATE(){
-    if [ $1 -ne 0 ];
-    then 
-        echo -e "$2....$R FAILURE $N"
+# Validation function
+VALIDATE() {
+    if [ "$1" -ne 0 ]; then
+        echo -e "$2....${R}FAILURE${N}"
+        echo -e "${Y}Check log: $LOGFILE${N}"
         exit 1
-    else 
-        echo -e "$2....$G SUCCESS $N"
-    fi 
+    else
+        echo -e "$2....${G}SUCCESS${N}"
+    fi
 }
 
-if [ $IDUSER -ne 0 ];
-then 
-    echo -e " $R ERROR: Your are not the root user $N"
+# Root user validation
+USERID=$(id -u)
+
+if [ "$USERID" -ne 0 ]; then
+    echo -e "${R}ERROR: Please run as root${N}"
     exit 1
-else 
-    echo -e " $G Your are the root user $N"
-fi 
-
-dnf module disable nodejs -y &>> $LOGFILE
-
-VALIDATE $? " Disable nodejs"
-
-dnf module enable nodejs:18 -y &>> $LOGFILE
-
-VALIDATE $? " Enable  nodejs"
-
-dnf install nodejs -y  &>> $LOGFILE
-
-VALIDATE $? " Installing nodejs"
-
-id roboshop &>> $LOGFILE  #if roboshop user does not exist, then it is failure
-if [ $? -ne 0 ]
-then
-    useradd roboshop
-    VALIDATE $? "roboshop user creation"
 else
-    echo -e "roboshop user already exist $Y SKIPPING $N"
+    echo -e "${G}You are the root user${N}"
 fi
 
+# Disable NodeJS module
+dnf module disable nodejs -y &>> "$LOGFILE"
+VALIDATE $? "Disable nodejs"
 
-mkdir -p /app 
+# Enable NodeJS 18
+dnf module enable nodejs:18 -y &>> "$LOGFILE"
+VALIDATE $? "Enable nodejs"
 
-VALIDATE $? "creating directory"
+# Install NodeJS
+dnf install nodejs -y &>> "$LOGFILE"
+VALIDATE $? "Installing nodejs"
 
-curl -o /tmp/catalogue.zip https://roboshop-artifacts.s3.amazonaws.com/catalogue.zip &>> $LOGFILE
+# Create roboshop user
+if id roboshop &>> "$LOGFILE"; then
+    echo -e "roboshop user already exists ${Y}SKIPPING${N}"
+else
+    useradd roboshop
+    VALIDATE $? "Roboshop user creation"
+fi
 
-VALIDATE $? " Downloading files"
+# Create application directory
+mkdir -p /app
+VALIDATE $? "Creating directory"
 
-cd /app 
+# Download catalogue application
+curl -fL -o /tmp/catalogue.zip \
+https://roboshop-artifacts.s3.amazonaws.com/catalogue.zip \
+&>> "$LOGFILE"
 
-VALIDATE $? " Change Directory"
+VALIDATE $? "Downloading files"
 
-unzip -o /tmp/catalogue.zip &>> $LOGFILE
- 
+# Change directory
+cd /app
+VALIDATE $? "Change directory"
+
+# Extract files
+unzip -o /tmp/catalogue.zip &>> "$LOGFILE"
 VALIDATE $? "Unzip files"
 
-cd /app 
+# Install npm dependencies
+cd /app
+npm install &>> "$LOGFILE"
+VALIDATE $? "Install npm packages"
 
-VALIDATE $? " Change Directory"
+# Change ownership
+chown -R roboshop:roboshop /app
+VALIDATE $? "Change ownership"
 
-npm install   &>> $LOGFILE
- 
-VALIDATE $? " Install rpm"
+# Copy catalogue service
+cp "$SCRIPT_DIR/catalogue.service" \
+/etc/systemd/system/catalogue.service
 
-cp /home/centos/roboshop-shell/catalogue.service /etc/systemd/system/catalogue.service 
+VALIDATE $? "Copying catalogue service"
 
-VALIDATE $? "Copying the catalouge service"
-
+# Reload systemd
 systemctl daemon-reload
+VALIDATE $? "Daemon reload"
 
-VALIDATE $? "Daemon reload service"
+# Enable catalogue service
+systemctl enable catalogue &>> "$LOGFILE"
+VALIDATE $? "Enable catalogue"
 
-systemctl enable catalogue &>> $LOGFILE
+# Start catalogue service
+systemctl restart catalogue &>> "$LOGFILE"
+VALIDATE $? "Start catalogue"
 
-VALIDATE $? "Enable catalouge"
+# Verify service
+systemctl is-active --quiet catalogue
+VALIDATE $? "Catalogue service status"
 
-systemctl start catalogue  
+# Copy MongoDB repository
+cp "$SCRIPT_DIR/mongodb.repo" \
+/etc/yum.repos.d/mongo.repo
 
-VALIDATE $? "Start Catalouge"
+VALIDATE $? "Copying mongodb.repo"
 
-cp /home/centos/roboshop-shell/mongodb.repo /etc/yum.repos.d/mongo.repo
+# Install MongoDB shell
+dnf install mongodb-org-shell -y &>> "$LOGFILE"
+VALIDATE $? "Install mongodb shell"
 
-VALIDATE $? "Copying the mongodb.repo"
+# Load catalogue schema
+if [ -f /app/schema/catalogue.js ]; then
+    mongo --host "$MONGODB_HOST" \
+    </app/schema/catalogue.js &>> "$LOGFILE"
 
-dnf install mongodb-org-shell -y &>> $LOGFILE
+    VALIDATE $? "Loading catalogue schema"
+else
+    echo -e "${R}Catalogue schema file not found${N}"
+    exit 1
+fi
 
-VALIDATE $? "Install mongodb"
-
-mongo --host $Mongodb_Host </app/schema/catalogue.js  &>> $LOGFILE
-
-VALIDATE $? "Replace the IP Address"
-
-
-
-
-
-
-
-
-
+echo -e "${G}Catalogue installation completed successfully!${N}"
