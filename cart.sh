@@ -1,82 +1,115 @@
+
 #!/bin/bash
 
+# Roboshop Cart Installation
 
 DATE=$(date +%F)
-USERID=$(id -u)
-SCRIPT_NAME=$0
-LOGFILE=/tmp/$SCRIPT_NAME-$DATE.log
+SCRIPT_NAME=$(basename "$0")
+LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# Colours
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
+# Validation function
+VALIDATE() {
+    STATUS=$1
+    MESSAGE=$2
 
-VALIDATE(){
-    if [ $1 -ne 0 ]
-    then 
-        echo -e "$2.... $R FAILURE $N"
-    else 
-        echo -e " $2.... $G SUCCESS $N"
-    fi 
+    if [ "$STATUS" -ne 0 ]; then
+        echo -e "$MESSAGE....${R}FAILURE${N}"
+        echo -e "${Y}Check log: $LOGFILE${N}"
+        exit 1
+    else
+        echo -e "$MESSAGE....${G}SUCCESS${N}"
+    fi
 }
 
-if [ $? -ne 0 ]
-then 
-    echo -e " $R ERROR: You are not the root user $N"
-else 
-    echo -e " $G you are the root user  $N"
+# Root validation
+if [ "$(id -u)" -ne 0 ]; then
+    echo -e "${R}ERROR: Please run as root${N}"
+    exit 1
 fi
 
-dnf module disable nodejs -y &>> $LOGFILE   
+echo -e "${G}You are the root user${N}"
 
+# Check required service file
+if [ ! -f "$SCRIPT_DIR/cart.service" ]; then
+    echo -e "${R}cart.service file not found in $SCRIPT_DIR${N}"
+    exit 1
+fi
+
+# Disable NodeJS
+dnf module disable nodejs -y &>> "$LOGFILE"
 VALIDATE $? "Disable nodejs"
 
-dnf module enable nodejs:18 -y &>> $LOGFILE
+# Enable NodeJS 18
+dnf module enable nodejs:18 -y &>> "$LOGFILE"
+VALIDATE $? "Enable Nodejs"
 
-VALIDATE $? " Enable Nodejs"
+# Install NodeJS
+dnf install nodejs -y &>> "$LOGFILE"
+VALIDATE $? "Install Nodejs"
 
-dnf install nodejs -y &>> $LOGFILE
-
-VALIDATE $? " Install Node js"
-
-id roboshop
-if [ $? -ne 0 ]
-then 
+# Create roboshop user
+if id roboshop &>> "$LOGFILE"; then
+    echo -e "${Y}Roboshop user already exists SKIPPING${N}"
+else
     useradd roboshop
-    echo -e "$G roboshop user creation $N"
-else 
-    echo -e " roboshop user already exist $Y SKIPPING $N"
-fi 
+    VALIDATE $? "Roboshop user creation"
+fi
 
+# Create application directory
 mkdir -p /app
+VALIDATE $? "Creating directory"
 
-VALIDATE $? " Creating directory"
+# Download cart application
+curl -fL -o /tmp/cart.zip \
+https://roboshop-artifacts.s3.amazonaws.com/cart.zip \
+&>> "$LOGFILE"
 
-curl -L -o /tmp/cart.zip https://roboshop-artifacts.s3.amazonaws.com/cart.zip &>> $LOGFILE
+VALIDATE $? "Downloading roboshop files"
 
-VALIDATE $? " Downloading roboshop files"
+# Change directory
+cd /app
+VALIDATE $? "Changing directory"
 
-cd /app 
+# Extract files
+unzip -o /tmp/cart.zip &>> "$LOGFILE"
+VALIDATE $? "Unzip files"
 
-unzip -o /tmp/cart.zip &>> $LOGFILE
+# Install npm packages
+cd /app
+npm install &>> "$LOGFILE"
+VALIDATE $? "Install npm packages"
 
-VALIDATE $? " Uzip the  files "
+# Change ownership
+chown -R roboshop:roboshop /app
+VALIDATE $? "Changing ownership"
 
- npm install  &>> $LOGFILE
-  
-VALIDATE $? " Instaal npm"
+# Copy cart service
+cp "$SCRIPT_DIR/cart.service" \
+/etc/systemd/system/cart.service
 
-cp /home/centos/roboshop-shell/cart.service /etc/systemd/system/cart.service
+VALIDATE $? "Copying cart service"
 
-VALIDATE $? "Copying file"
+# Reload systemd
+systemctl daemon-reload
+VALIDATE $? "Daemon reload"
 
-systemctl daemon-reload &>> $LOGFILE
+# Enable cart service
+systemctl enable cart &>> "$LOGFILE"
+VALIDATE $? "Enable cart"
 
-VALIDATE $? " Daemon-reload "
+# Start cart service
+systemctl restart cart &>> "$LOGFILE"
+VALIDATE $? "Start cart"
 
-systemctl enable cart 
-systemctl start cart
+# Verify cart service
+systemctl is-active --quiet cart
+VALIDATE $? "Cart service status"
 
-VALIDATE $? " Enable and start cart"
-
+echo -e "${G}Cart installation completed successfully!${N}"
