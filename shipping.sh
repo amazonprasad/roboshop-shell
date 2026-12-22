@@ -3,14 +3,18 @@
 
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
 LOGFILE="/tmp/shipping.log"
+
+MYSQL_HOST="mysql.manacars.shop"
+MYSQL_USER="root"
+MYSQL_PASSWORD='RoboShop@1'
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [ "$EUID" -ne 0 ]; then
     echo -e "${R}Please run with sudo${N}"
@@ -20,35 +24,17 @@ fi
 echo -e "${G}You are the root user${N}"
 
 run() {
-    local message="$1"
+    echo -ne "${Y}$1.... ${N}"
     shift
-
-    echo -ne "${Y}${message}.... ${N}"
 
     if "$@" >> "$LOGFILE" 2>&1; then
         echo -e "${G}SUCCESS${N}"
     else
         echo -e "${R}FAILURE${N}"
-        echo -e "${R}Check log: $LOGFILE${N}"
+        echo -e "${R}Check $LOGFILE${N}"
         exit 1
     fi
 }
-
-# Get MySQL password
-if [ -z "$MYSQL_PASSWORD" ]; then
-    read -rsp "Enter MySQL root password: " MYSQL_PASSWORD
-    echo
-fi
-
-if [ -z "$MYSQL_PASSWORD" ]; then
-    echo -e "${R}MySQL password is required${N}"
-    exit 1
-fi
-
-export MYSQL_PASSWORD
-
-# MySQL details
-MYSQL_HOST="mysql.manacars.shop"
 
 # Install Maven
 run "Install Maven" dnf install maven -y
@@ -63,16 +49,15 @@ fi
 # Create app directory
 run "Creating app directory" mkdir -p /app
 
-# Download shipping application
+# Download application
 run "Downloading files" curl -fL \
 https://roboshop-artifacts.s3.amazonaws.com/shipping-v3.zip \
 -o /tmp/shipping.zip
 
-# Move to app directory
 cd /app
 echo -e "${G}Moving to app directory....SUCCESS${N}"
 
-# Unzip files
+# Unzip
 run "Unzip files" unzip -o /tmp/shipping.zip -d /app
 
 # Maven build
@@ -84,7 +69,7 @@ run "Copy jar file" cp /app/target/shipping-1.0.jar /app/shipping.jar
 # Ownership
 run "Changing ownership" chown -R roboshop:roboshop /app
 
-# Create service file
+# Create service
 echo -e "${Y}Creating shipping.service....${N}"
 
 cat > /etc/systemd/system/shipping.service <<'EOF'
@@ -107,27 +92,44 @@ EOF
 
 echo -e "${G}Shipping service created${N}"
 
-# Reload systemd
 run "Daemon reload shipping" systemctl daemon-reload
-
-# Enable service
 run "Enable shipping" systemctl enable shipping
 
 # Install MySQL client
 run "Install mysql client" dnf install mysql -y
 
-# Test MySQL connection
-echo -ne "${Y}Testing MySQL connection.... ${N}"
+# Check DNS
+echo -ne "${Y}Checking MySQL DNS.... ${N}"
 
-if mysql -h "$MYSQL_HOST" -u root -p"$MYSQL_PASSWORD" -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
+if getent hosts "$MYSQL_HOST" >> "$LOGFILE" 2>&1; then
     echo -e "${G}SUCCESS${N}"
 else
-    echo -e "${R}FAILURE${N}"
-    echo -e "${R}Check MySQL host, password and connectivity${N}"
+    echo -e "${R}FAILURE: DNS resolution failed${N}"
     exit 1
 fi
 
-# Import shipping schema
+# Check MySQL port
+echo -ne "${Y}Checking MySQL port 3306.... ${N}"
+
+if timeout 5 bash -c "echo > /dev/tcp/$MYSQL_HOST/3306" 2>/dev/null; then
+    echo -e "${G}SUCCESS${N}"
+else
+    echo -e "${R}FAILURE: Port 3306 not reachable${N}"
+    exit 1
+fi
+
+# Test MySQL connection
+echo -ne "${Y}Testing MySQL connection.... ${N}"
+
+if mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" \
+    "-p$MYSQL_PASSWORD" -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
+    echo -e "${G}SUCCESS${N}"
+else
+    echo -e "${R}FAILURE: Check MySQL username/password and access${N}"
+    exit 1
+fi
+
+# Load schema
 SCHEMA="/app/schema/shipping.sql"
 
 if [ ! -f "$SCHEMA" ]; then
@@ -135,11 +137,14 @@ if [ ! -f "$SCHEMA" ]; then
     exit 1
 fi
 
-run "Loading shipping data" mysql -h "$MYSQL_HOST" -u root "-p$MYSQL_PASSWORD" < "$SCHEMA"
+run "Loading shipping data" mysql \
+    -h "$MYSQL_HOST" \
+    -u "$MYSQL_USER" \
+    "-p$MYSQL_PASSWORD" < "$SCHEMA"
 
-# Start service
+# Restart service
 run "Restart shipping" systemctl restart shipping
 
-echo -e "${G}Shipping installation completed successfully${N}"
+echo -e "${G}Shipping installation completed${N}"
 
 systemctl status shipping --no-pager
