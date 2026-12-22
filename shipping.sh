@@ -14,8 +14,6 @@ MYSQL_HOST="mysql.manacars.shop"
 MYSQL_USER="root"
 MYSQL_PASSWORD='RoboShop@1'
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
 if [ "$EUID" -ne 0 ]; then
     echo -e "${R}Please run with sudo${N}"
     exit 1
@@ -24,14 +22,16 @@ fi
 echo -e "${G}You are the root user${N}"
 
 run() {
-    echo -ne "${Y}$1.... ${N}"
+    local message="$1"
     shift
+
+    echo -ne "${Y}${message}.... ${N}"
 
     if "$@" >> "$LOGFILE" 2>&1; then
         echo -e "${G}SUCCESS${N}"
     else
         echo -e "${R}FAILURE${N}"
-        echo -e "${R}Check $LOGFILE${N}"
+        echo -e "${R}Check log: $LOGFILE${N}"
         exit 1
     fi
 }
@@ -43,7 +43,7 @@ run "Install Maven" dnf install maven -y
 if id roboshop >/dev/null 2>&1; then
     echo -e "${G}Roboshop user already exists SKIPPING${N}"
 else
-    run "Create Roboshop user" useradd --system --home /app --shell /sbin/nologin roboshop
+    run "Roboshop user creation" useradd --system --home /app --shell /sbin/nologin roboshop
 fi
 
 # Create app directory
@@ -55,6 +55,7 @@ https://roboshop-artifacts.s3.amazonaws.com/shipping-v3.zip \
 -o /tmp/shipping.zip
 
 cd /app
+
 echo -e "${G}Moving to app directory....SUCCESS${N}"
 
 # Unzip
@@ -98,17 +99,17 @@ run "Enable shipping" systemctl enable shipping
 # Install MySQL client
 run "Install mysql client" dnf install mysql -y
 
-# Check DNS
+# DNS check
 echo -ne "${Y}Checking MySQL DNS.... ${N}"
 
-if getent hosts "$MYSQL_HOST" >> "$LOGFILE" 2>&1; then
+if getent hosts "$MYSQL_HOST" >/dev/null 2>&1; then
     echo -e "${G}SUCCESS${N}"
 else
-    echo -e "${R}FAILURE: DNS resolution failed${N}"
+    echo -e "${R}FAILURE: DNS issue${N}"
     exit 1
 fi
 
-# Check MySQL port
+# Port check
 echo -ne "${Y}Checking MySQL port 3306.... ${N}"
 
 if timeout 5 bash -c "echo > /dev/tcp/$MYSQL_HOST/3306" 2>/dev/null; then
@@ -118,18 +119,22 @@ else
     exit 1
 fi
 
-# Test MySQL connection
+# MySQL authentication
 echo -ne "${Y}Testing MySQL connection.... ${N}"
 
-if mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" \
-    "-p$MYSQL_PASSWORD" -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
+if mysql --connect-timeout=5 \
+    -h "$MYSQL_HOST" \
+    -u "$MYSQL_USER" \
+    "-p$MYSQL_PASSWORD" \
+    -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
     echo -e "${G}SUCCESS${N}"
 else
-    echo -e "${R}FAILURE: Check MySQL username/password and access${N}"
+    echo -e "${R}FAILURE: MySQL authentication failed${N}"
+    echo -e "${Y}Check MySQL root password and remote user permissions${N}"
     exit 1
 fi
 
-# Load schema
+# Schema import
 SCHEMA="/app/schema/shipping.sql"
 
 if [ ! -f "$SCHEMA" ]; then
@@ -145,6 +150,6 @@ run "Loading shipping data" mysql \
 # Restart service
 run "Restart shipping" systemctl restart shipping
 
-echo -e "${G}Shipping installation completed${N}"
+echo -e "${G}Shipping installation completed successfully${N}"
 
 systemctl status shipping --no-pager
