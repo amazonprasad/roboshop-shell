@@ -1,7 +1,11 @@
 
 #!/bin/bash
 
-# Roboshop MongoDB Installation
+# Colours
+R="\e[31m"
+G="\e[32m"
+Y="\e[33m"
+N="\e[0m"
 
 LOGFILE="/tmp/mongodb.log"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -9,86 +13,94 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 USERID=$(id -u)
 
 if [ "$USERID" -ne 0 ]; then
-    echo "ERROR: Please run this script as root"
+    echo -e "${R}ERROR: Please run as root${N}"
     exit 1
 else
-    echo "You are the root user"
+    echo -e "${G}You are the root user${N}"
 fi
 
-# Copy MongoDB repository
+# Copy MongoDB repo
 
-echo "Copying mongodb.repo..."
+echo -e "${Y}Copying mongodb.repo...${N}"
 
 if cp "$SCRIPT_DIR/mongodb.repo" /etc/yum.repos.d/mongodb.repo &>> "$LOGFILE"; then
-    echo "Copying mongodb.repo... SUCCESS"
+    echo -e "${G}Copying mongodb.repo... SUCCESS${N}"
 else
-    echo "Copying mongodb.repo... FAILURE"
-    echo "Check $LOGFILE"
+    echo -e "${R}Copying mongodb.repo... FAILURE${N}"
     exit 1
 fi
 
-# Clean and refresh repository metadata
+# Clean cache
 
-echo "Cleaning yum cache..."
+echo -e "${Y}Cleaning yum cache...${N}"
 
-dnf clean all &>> "$LOGFILE"
-dnf makecache &>> "$LOGFILE"
-
-if [ $? -ne 0 ]; then
-    echo "Repository metadata refresh failed"
+if dnf clean all &>> "$LOGFILE"; then
+    echo -e "${G}Cleaning yum cache... SUCCESS${N}"
+else
+    echo -e "${R}Cleaning yum cache... FAILURE${N}"
     exit 1
 fi
 
 # Install MongoDB
 
-echo "Installing MongoDB..."
+echo -e "${Y}Installing MongoDB...${N}"
 
 if dnf install mongodb-org -y &>> "$LOGFILE"; then
-    echo "MongoDB installation... SUCCESS"
+    echo -e "${G}MongoDB installation... SUCCESS${N}"
 else
-    echo "MongoDB installation... FAILURE"
-    echo "Check $LOGFILE"
+    echo -e "${R}MongoDB installation... FAILURE${N}"
     exit 1
 fi
 
 # Enable MongoDB
 
-echo "Enabling MongoDB service..."
+echo -e "${Y}Enabling MongoDB...${N}"
 
-systemctl enable mongod &>> "$LOGFILE"
+if systemctl enable mongod &>> "$LOGFILE"; then
+    echo -e "${G}MongoDB enable... SUCCESS${N}"
+else
+    echo -e "${R}MongoDB enable... FAILURE${N}"
+    exit 1
+fi
 
 # Start MongoDB
 
-echo "Starting MongoDB service..."
+echo -e "${Y}Starting MongoDB...${N}"
 
 if systemctl start mongod &>> "$LOGFILE"; then
-    echo "MongoDB service started successfully"
+    echo -e "${G}MongoDB start... SUCCESS${N}"
 else
-    echo "MongoDB service startup failed"
-    systemctl status mongod -l --no-pager
+    echo -e "${R}MongoDB start... FAILURE${N}"
     exit 1
 fi
 
-# Configure MongoDB to listen on all interfaces
+# Update bind IP
 
-echo "Updating MongoDB bind IP..."
+echo -e "${Y}Updating MongoDB configuration...${N}"
 
-sed -i 's/^  bindIp: 127\.0\.0\.1/  bindIp: 0.0.0.0/' /etc/mongod.conf
+if sed -i 's/^  bindIp: 127\.0\.0\.1/  bindIp: 0.0.0.0/' /etc/mongod.conf; then
+    echo -e "${G}MongoDB configuration... SUCCESS${N}"
+else
+    echo -e "${R}MongoDB configuration... FAILURE${N}"
+    exit 1
+fi
 
 # Restart MongoDB
 
+echo -e "${Y}Restarting MongoDB...${N}"
+
 if systemctl restart mongod; then
-    echo "MongoDB restart... SUCCESS"
+    echo -e "${G}MongoDB restart... SUCCESS${N}"
 else
-    echo "MongoDB restart... FAILURE"
+    echo -e "${R}MongoDB restart... FAILURE${N}"
     exit 1
 fi
 
-# Verify MongoDB
+# Final verification
 
 if systemctl is-active --quiet mongod; then
-    echo "MongoDB installation completed successfully"
+    echo -e "${G}MongoDB installation completed successfully!${N}"
 else
-    echo "MongoDB is not running"
+    echo -e "${R}MongoDB is not running!${N}"
     exit 1
 fi
