@@ -11,7 +11,7 @@ N="\e[0m"
 LOGFILE="/tmp/shipping.log"
 
 MYSQL_HOST="mysql.manacars.shop"
-MYSQL_USER="root"
+MYSQL_USER="shipping"
 MYSQL_PASSWORD='RoboShop@1'
 
 if [ "$EUID" -ne 0 ]; then
@@ -46,7 +46,7 @@ else
     run "Roboshop user creation" useradd --system --home /app --shell /sbin/nologin roboshop
 fi
 
-# Create app directory
+# Create application directory
 run "Creating app directory" mkdir -p /app
 
 # Download application
@@ -58,7 +58,7 @@ cd /app
 
 echo -e "${G}Moving to app directory....SUCCESS${N}"
 
-# Unzip
+# Unzip application
 run "Unzip files" unzip -o /tmp/shipping.zip -d /app
 
 # Maven build
@@ -67,10 +67,10 @@ run "Maven clean package" mvn clean package
 # Copy JAR
 run "Copy jar file" cp /app/target/shipping-1.0.jar /app/shipping.jar
 
-# Ownership
+# Change ownership
 run "Changing ownership" chown -R roboshop:roboshop /app
 
-# Create service
+# Create systemd service
 echo -e "${Y}Creating shipping.service....${N}"
 
 cat > /etc/systemd/system/shipping.service <<'EOF'
@@ -93,6 +93,7 @@ EOF
 
 echo -e "${G}Shipping service created${N}"
 
+# Systemd reload and enable
 run "Daemon reload shipping" systemctl daemon-reload
 run "Enable shipping" systemctl enable shipping
 
@@ -130,11 +131,10 @@ if mysql --connect-timeout=5 \
     echo -e "${G}SUCCESS${N}"
 else
     echo -e "${R}FAILURE: MySQL authentication failed${N}"
-    echo -e "${Y}Check MySQL root password and remote user permissions${N}"
     exit 1
 fi
 
-# Schema import
+# Import shipping schema
 SCHEMA="/app/schema/shipping.sql"
 
 if [ ! -f "$SCHEMA" ]; then
@@ -147,7 +147,7 @@ run "Loading shipping data" mysql \
     -u "$MYSQL_USER" \
     "-p$MYSQL_PASSWORD" < "$SCHEMA"
 
-# Restart service
+# Restart shipping service
 run "Restart shipping" systemctl restart shipping
 
 echo -e "${G}Shipping installation completed successfully${N}"
