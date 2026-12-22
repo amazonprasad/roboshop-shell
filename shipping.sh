@@ -1,145 +1,145 @@
 
 #!/bin/bash
 
-# Roboshop Shipping Installation
+set -e
 
-DATE=$(date +%F)
-SCRIPT_NAME=$(basename "$0")
-LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# Colours
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-# Configuration
-MYSQL_HOST="mysql.manacars.shop"
-MYSQL_USER="root"
-MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
+LOGFILE="/tmp/shipping.log"
 
-# Validation function
-VALIDATE() {
-    STATUS=$1
-    MESSAGE=$2
-
-    if [ "$STATUS" -ne 0 ]; then
-        echo -e "$MESSAGE....${R}FAILURE${N}"
-        echo -e "${Y}Check log: $LOGFILE${N}"
-        exit 1
-    else
-        echo -e "$MESSAGE....${G}SUCCESS${N}"
-    fi
-}
-
-# Root validation
-if [ "$(id -u)" -ne 0 ]; then
-    echo -e "${R}Please run as root${N}"
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${R}Please run with sudo${N}"
     exit 1
 fi
 
 echo -e "${G}You are the root user${N}"
 
-# Check required files
-for FILE in shipping.service; do
-    if [ ! -f "$SCRIPT_DIR/$FILE" ]; then
-        echo -e "${R}$FILE not found in $SCRIPT_DIR${N}"
+run() {
+    local message="$1"
+    shift
+
+    echo -ne "${Y}${message}.... ${N}"
+
+    if "$@" >> "$LOGFILE" 2>&1; then
+        echo -e "${G}SUCCESS${N}"
+    else
+        echo -e "${R}FAILURE${N}"
+        echo -e "${R}Check log: $LOGFILE${N}"
         exit 1
     fi
-done
+}
 
-# Install Maven
-dnf install maven -y &>> "$LOGFILE"
-VALIDATE $? "Install maven"
-
-# Create roboshop user
-if id roboshop &>> "$LOGFILE"; then
-    echo -e "${Y}Roboshop user already exists SKIPPING${N}"
-else
-    useradd roboshop
-    VALIDATE $? "Roboshop user creation"
+# Get MySQL password
+if [ -z "$MYSQL_PASSWORD" ]; then
+    read -rsp "Enter MySQL root password: " MYSQL_PASSWORD
+    echo
 fi
 
-# Create application directory
-mkdir -p /app
-VALIDATE $? "Creating app directory"
+if [ -z "$MYSQL_PASSWORD" ]; then
+    echo -e "${R}MySQL password is required${N}"
+    exit 1
+fi
+
+export MYSQL_PASSWORD
+
+# MySQL details
+MYSQL_HOST="mysql.manacars.shop"
+
+# Install Maven
+run "Install Maven" dnf install maven -y
+
+# Create Roboshop user
+if id roboshop >/dev/null 2>&1; then
+    echo -e "${G}Roboshop user already exists SKIPPING${N}"
+else
+    run "Create Roboshop user" useradd --system --home /app --shell /sbin/nologin roboshop
+fi
+
+# Create app directory
+run "Creating app directory" mkdir -p /app
 
 # Download shipping application
-curl -fL -o /tmp/shipping.zip \
-https://roboshop-artifacts.s3.amazonaws.com/shipping.zip \
-&>> "$LOGFILE"
-
-VALIDATE $? "Downloading files"
+run "Downloading files" curl -fL \
+https://roboshop-artifacts.s3.amazonaws.com/shipping-v3.zip \
+-o /tmp/shipping.zip
 
 # Move to app directory
 cd /app
-VALIDATE $? "Moving to app directory"
+echo -e "${G}Moving to app directory....SUCCESS${N}"
 
-# Extract files
-unzip -o /tmp/shipping.zip &>> "$LOGFILE"
-VALIDATE $? "Unzip files"
+# Unzip files
+run "Unzip files" unzip -o /tmp/shipping.zip -d /app
 
-# Build Maven package
-cd /app
-mvn clean package &>> "$LOGFILE"
-VALIDATE $? "Maven clean package"
+# Maven build
+run "Maven clean package" mvn clean package
 
-# Copy JAR file
-if [ ! -f /app/target/shipping-1.0.jar ]; then
-    echo -e "${R}Shipping JAR file not found${N}"
-    exit 1
-fi
+# Copy JAR
+run "Copy jar file" cp /app/target/shipping-1.0.jar /app/shipping.jar
 
-cp /app/target/shipping-1.0.jar /app/shipping.jar
-VALIDATE $? "Copy jar file"
+# Ownership
+run "Changing ownership" chown -R roboshop:roboshop /app
 
-# Change ownership
-chown -R roboshop:roboshop /app
-VALIDATE $? "Changing ownership"
+# Create service file
+echo -e "${Y}Creating shipping.service....${N}"
 
-# Copy shipping service
-cp "$SCRIPT_DIR/shipping.service" \
-/etc/systemd/system/shipping.service
+cat > /etc/systemd/system/shipping.service <<'EOF'
+[Unit]
+Description=Shipping Service
+After=network.target
 
-VALIDATE $? "Copying shipping service"
+[Service]
+User=roboshop
+WorkingDirectory=/app
+Environment=CART_ENDPOINT=cart.manacars.shop:8080
+Environment=DB_HOST=mysql.manacars.shop
+ExecStart=/bin/java -jar /app/shipping.jar
+SyslogIdentifier=shipping
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+echo -e "${G}Shipping service created${N}"
 
 # Reload systemd
-systemctl daemon-reload
-VALIDATE $? "Daemon reload shipping"
+run "Daemon reload shipping" systemctl daemon-reload
 
-# Enable shipping
-systemctl enable shipping &>> "$LOGFILE"
-VALIDATE $? "Enable shipping"
+# Enable service
+run "Enable shipping" systemctl enable shipping
 
 # Install MySQL client
-dnf install mysql -y &>> "$LOGFILE"
-VALIDATE $? "Install mysql client"
+run "Install mysql client" dnf install mysql -y
 
-# Check schema
-if [ ! -f /app/schema/shipping.sql ]; then
-    echo -e "${R}Shipping SQL schema not found${N}"
+# Test MySQL connection
+echo -ne "${Y}Testing MySQL connection.... ${N}"
+
+if mysql -h "$MYSQL_HOST" -u root -p"$MYSQL_PASSWORD" -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
+    echo -e "${G}SUCCESS${N}"
+else
+    echo -e "${R}FAILURE${N}"
+    echo -e "${R}Check MySQL host, password and connectivity${N}"
     exit 1
 fi
 
-# Load shipping data
-if [ -z "$MYSQL_PASSWORD" ]; then
-    echo -e "${R}Set MYSQL_PASSWORD environment variable before running${N}"
+# Import shipping schema
+SCHEMA="/app/schema/shipping.sql"
+
+if [ ! -f "$SCHEMA" ]; then
+    echo -e "${R}Schema file not found: $SCHEMA${N}"
     exit 1
 fi
 
-mysql -h "$MYSQL_HOST" \
--u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
-< /app/schema/shipping.sql &>> "$LOGFILE"
+run "Loading shipping data" mysql -h "$MYSQL_HOST" -u root "-p$MYSQL_PASSWORD" < "$SCHEMA"
 
-VALIDATE $? "Loading shipping data"
+# Start service
+run "Restart shipping" systemctl restart shipping
 
-# Restart shipping
-systemctl restart shipping &>> "$LOGFILE"
-VALIDATE $? "Restart shipping"
+echo -e "${G}Shipping installation completed successfully${N}"
 
-# Verify shipping
-systemctl is-active --quiet shipping
-VALIDATE $? "Shipping service status"
-
-echo -e "${G}Shipping installation completed successfully!${N}"
+systemctl status shipping --no-pager
