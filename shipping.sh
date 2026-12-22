@@ -46,7 +46,7 @@ else
     run "Roboshop user creation" useradd --system --home /app --shell /sbin/nologin roboshop
 fi
 
-# Create application directory
+# Create app directory
 run "Creating app directory" mkdir -p /app
 
 # Download application
@@ -67,10 +67,10 @@ run "Maven clean package" mvn clean package
 # Copy JAR
 run "Copy jar file" cp /app/target/shipping-1.0.jar /app/shipping.jar
 
-# Change ownership
+# Ownership
 run "Changing ownership" chown -R roboshop:roboshop /app
 
-# Create systemd service
+# Create service
 echo -e "${Y}Creating shipping.service....${N}"
 
 cat > /etc/systemd/system/shipping.service <<'EOF'
@@ -93,7 +93,6 @@ EOF
 
 echo -e "${G}Shipping service created${N}"
 
-# Systemd reload and enable
 run "Daemon reload shipping" systemctl daemon-reload
 run "Enable shipping" systemctl enable shipping
 
@@ -131,10 +130,12 @@ if mysql --connect-timeout=5 \
     echo -e "${G}SUCCESS${N}"
 else
     echo -e "${R}FAILURE: MySQL authentication failed${N}"
+    echo -e "${Y}MySQL error details:${N}"
+    tail -n 10 "$LOGFILE"
     exit 1
 fi
 
-# Import shipping schema
+# Schema import
 SCHEMA="/app/schema/shipping.sql"
 
 if [ ! -f "$SCHEMA" ]; then
@@ -147,7 +148,7 @@ run "Loading shipping data" mysql \
     -u "$MYSQL_USER" \
     "-p$MYSQL_PASSWORD" < "$SCHEMA"
 
-# Restart shipping service
+# Restart service
 run "Restart shipping" systemctl restart shipping
 
 echo -e "${G}Shipping installation completed successfully${N}"
