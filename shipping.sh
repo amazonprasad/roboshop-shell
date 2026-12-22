@@ -1,93 +1,145 @@
+
 #!/bin/bash
 
+# Roboshop Shipping Installation
+
 DATE=$(date +%F)
-SCRIPT_NAME=$0
-LOGFILE=/tmp/$SCRIPT_NAME-$DATE.log
-USERID=$(id -u)
-Mysql_Host=mysql.manacars.shop
+SCRIPT_NAME=$(basename "$0")
+LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Colours
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-VALIDATE(){
+# Configuration
+MYSQL_HOST="mysql.manacars.shop"
+MYSQL_USER="root"
+MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
 
-    if [ $1 -ne 0 ]
-    then
-        echo -e " $2.... $R FAILURE $N"
-    else 
-        echo -e "$2.... $G SUCCESS $N"
-    fi 
+# Validation function
+VALIDATE() {
+    STATUS=$1
+    MESSAGE=$2
+
+    if [ "$STATUS" -ne 0 ]; then
+        echo -e "$MESSAGE....${R}FAILURE${N}"
+        echo -e "${Y}Check log: $LOGFILE${N}"
+        exit 1
+    else
+        echo -e "$MESSAGE....${G}SUCCESS${N}"
+    fi
 }
 
-if [ $USERID -ne 0 ]
-then 
-    echo -e " $R ERROR: You are not the root user $N"
-else 
-    echo -e "$G You are the root user $N"
-fi 
+# Root validation
+if [ "$(id -u)" -ne 0 ]; then
+    echo -e "${R}Please run as root${N}"
+    exit 1
+fi
 
-dnf install maven -y &>> $LOGFILE
+echo -e "${G}You are the root user${N}"
 
-VALIDATE $? " Install maven "
+# Check required files
+for FILE in shipping.service; do
+    if [ ! -f "$SCRIPT_DIR/$FILE" ]; then
+        echo -e "${R}$FILE not found in $SCRIPT_DIR${N}"
+        exit 1
+    fi
+done
 
-id roboshop &>> $LOGFILE
-if [ $? -ne 0 ]
-then 
-    useradd roboshop 
-    echo -e " $G Roboshop user creation $N"
-else 
-    echo -e " Roboshop user already exist $Y Skipping $N"
-fi 
+# Install Maven
+dnf install maven -y &>> "$LOGFILE"
+VALIDATE $? "Install maven"
 
+# Create roboshop user
+if id roboshop &>> "$LOGFILE"; then
+    echo -e "${Y}Roboshop user already exists SKIPPING${N}"
+else
+    useradd roboshop
+    VALIDATE $? "Roboshop user creation"
+fi
+
+# Create application directory
 mkdir -p /app
+VALIDATE $? "Creating app directory"
 
-VALIDATE $? " creating app directory "
+# Download shipping application
+curl -fL -o /tmp/shipping.zip \
+https://roboshop-artifacts.s3.amazonaws.com/shipping.zip \
+&>> "$LOGFILE"
 
-curl -L -o /tmp/shipping.zip https://roboshop-artifacts.s3.amazonaws.com/shipping.zip &>> $LOGFILE
+VALIDATE $? "Downloading files"
 
-VALIDATE $? " Downloading files"
+# Move to app directory
+cd /app
+VALIDATE $? "Moving to app directory"
 
-cd /app 
-VALIDATE $? " moving to app directory"
+# Extract files
+unzip -o /tmp/shipping.zip &>> "$LOGFILE"
+VALIDATE $? "Unzip files"
 
-unzip -o /tmp/shipping.zip &>> $LOGFILE
+# Build Maven package
+cd /app
+mvn clean package &>> "$LOGFILE"
+VALIDATE $? "Maven clean package"
 
-VALIDATE $? " Unzip files"
+# Copy JAR file
+if [ ! -f /app/target/shipping-1.0.jar ]; then
+    echo -e "${R}Shipping JAR file not found${N}"
+    exit 1
+fi
 
-mvn clean package &>> $LOGFILE
+cp /app/target/shipping-1.0.jar /app/shipping.jar
+VALIDATE $? "Copy jar file"
 
-VALIDATE $? " MVn cleam packages"
+# Change ownership
+chown -R roboshop:roboshop /app
+VALIDATE $? "Changing ownership"
 
-mv target/shipping-1.0.jar shipping.jar  &>> $LOGFILE
+# Copy shipping service
+cp "$SCRIPT_DIR/shipping.service" \
+/etc/systemd/system/shipping.service
 
-VALIDATE $? "copy jar file"
+VALIDATE $? "Copying shipping service"
 
-cp /home/centos/roboshop-shell/shipping.service /etc/systemd/system/shipping.service
+# Reload systemd
+systemctl daemon-reload
+VALIDATE $? "Daemon reload shipping"
 
-VALIDATE $? " copying files"
+# Enable shipping
+systemctl enable shipping &>> "$LOGFILE"
+VALIDATE $? "Enable shipping"
 
-systemctl daemon-reload &>> $LOGFILE
+# Install MySQL client
+dnf install mysql -y &>> "$LOGFILE"
+VALIDATE $? "Install mysql client"
 
-VALIDATE $? " daemon-reload shipping"
+# Check schema
+if [ ! -f /app/schema/shipping.sql ]; then
+    echo -e "${R}Shipping SQL schema not found${N}"
+    exit 1
+fi
 
-systemctl enable shipping &>> $LOGFILE
-systemctl start shipping
+# Load shipping data
+if [ -z "$MYSQL_PASSWORD" ]; then
+    echo -e "${R}Set MYSQL_PASSWORD environment variable before running${N}"
+    exit 1
+fi
 
-VALIDATE $? " enable and start shipping"
+mysql -h "$MYSQL_HOST" \
+-u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
+< /app/schema/shipping.sql &>> "$LOGFILE"
 
-dnf install mysql -y  &>> $LOGFILE
-VALIDATE $? " Install mysql"
+VALIDATE $? "Loading shipping data"
 
-mysql -h mysql.manacars.shop -uroot -pRoboShop@1 < /app/schema/shipping.sql &>> $LOGFILE
+# Restart shipping
+systemctl restart shipping &>> "$LOGFILE"
+VALIDATE $? "Restart shipping"
 
-VALIDATE $? " loading shipping data"
+# Verify shipping
+systemctl is-active --quiet shipping
+VALIDATE $? "Shipping service status"
 
-systemctl restart shipping  &>> $LOGFILE 
-
-VALIDATE $? "restart shipping"
-
-
-
-
-
+echo -e "${G}Shipping installation completed successfully!${N}"
