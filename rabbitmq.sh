@@ -1,69 +1,145 @@
 
 #!/bin/bash
 
+# Roboshop Shipping Installation
+
 DATE=$(date +%F)
 SCRIPT_NAME=$(basename "$0")
 LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
-USERID=$(id -u)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-Mongodb_Host=mongodb.manacars.shop
-
+# Colours
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
+# Configuration
+MYSQL_HOST="mysql.manacars.shop"
+MYSQL_USER="root"
+MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
+
+# Validation function
 VALIDATE() {
-    if [ "$1" -ne 0 ]; then
-        echo -e "$2.... $R FAILURE $N"
+    STATUS=$1
+    MESSAGE=$2
+
+    if [ "$STATUS" -ne 0 ]; then
+        echo -e "$MESSAGE....${R}FAILURE${N}"
+        echo -e "${Y}Check log: $LOGFILE${N}"
         exit 1
     else
-        echo -e "$2.... $G SUCCESS $N"
+        echo -e "$MESSAGE....${G}SUCCESS${N}"
     fi
 }
 
-# Root user validation
-if [ "$USERID" -ne 0 ]; then
-    echo -e "$R ERROR: You are not the root user $N"
+# Root validation
+if [ "$(id -u)" -ne 0 ]; then
+    echo -e "${R}Please run as root${N}"
     exit 1
-else
-    echo -e "$G You are the root user $N"
 fi
 
-# Configure Erlang repository
-curl -fsSL https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | bash &>> "$LOGFILE"
-VALIDATE $? "Configure Erlang repository"
+echo -e "${G}You are the root user${N}"
 
-# Configure RabbitMQ repository
-curl -fsSL https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | bash &>> "$LOGFILE"
-VALIDATE $? "Configure RabbitMQ repository"
+# Check required files
+for FILE in shipping.service; do
+    if [ ! -f "$SCRIPT_DIR/$FILE" ]; then
+        echo -e "${R}$FILE not found in $SCRIPT_DIR${N}"
+        exit 1
+    fi
+done
 
-# Install RabbitMQ
-dnf install rabbitmq-server -y &>> "$LOGFILE"
-VALIDATE $? "Install RabbitMQ"
+# Install Maven
+dnf install maven -y &>> "$LOGFILE"
+VALIDATE $? "Install maven"
 
-# Enable and start RabbitMQ
-systemctl enable rabbitmq-server &>> "$LOGFILE"
-VALIDATE $? "Enable RabbitMQ"
-
-systemctl start rabbitmq-server &>> "$LOGFILE"
-VALIDATE $? "Start RabbitMQ"
-
-# Wait for RabbitMQ startup
-rabbitmqctl await_startup &>> "$LOGFILE"
-VALIDATE $? "RabbitMQ startup"
-
-# Create RabbitMQ user if not already present
-if rabbitmqctl list_users | grep -q '^roboshop[[:space:]]'; then
-    echo "RabbitMQ user roboshop already exists"
+# Create roboshop user
+if id roboshop &>> "$LOGFILE"; then
+    echo -e "${Y}Roboshop user already exists SKIPPING${N}"
 else
-    rabbitmqctl add_user roboshop roboshop123 &>> "$LOGFILE"
-    VALIDATE $? "User creation"
+    useradd roboshop
+    VALIDATE $? "Roboshop user creation"
 fi
 
-# Set permissions
-rabbitmqctl set_permissions -p / roboshop ".*" ".*" ".*" &>> "$LOGFILE"
-VALIDATE $? "Set permissions"
+# Create application directory
+mkdir -p /app
+VALIDATE $? "Creating app directory"
 
-echo -e "$G RabbitMQ installation completed successfully $N"
-echo "Log file: $LOGFILE"
+# Download shipping application
+curl -fL -o /tmp/shipping.zip \
+https://roboshop-artifacts.s3.amazonaws.com/shipping.zip \
+&>> "$LOGFILE"
+
+VALIDATE $? "Downloading files"
+
+# Move to app directory
+cd /app
+VALIDATE $? "Moving to app directory"
+
+# Extract files
+unzip -o /tmp/shipping.zip &>> "$LOGFILE"
+VALIDATE $? "Unzip files"
+
+# Build Maven package
+cd /app
+mvn clean package &>> "$LOGFILE"
+VALIDATE $? "Maven clean package"
+
+# Copy JAR file
+if [ ! -f /app/target/shipping-1.0.jar ]; then
+    echo -e "${R}Shipping JAR file not found${N}"
+    exit 1
+fi
+
+cp /app/target/shipping-1.0.jar /app/shipping.jar
+VALIDATE $? "Copy jar file"
+
+# Change ownership
+chown -R roboshop:roboshop /app
+VALIDATE $? "Changing ownership"
+
+# Copy shipping service
+cp "$SCRIPT_DIR/shipping.service" \
+/etc/systemd/system/shipping.service
+
+VALIDATE $? "Copying shipping service"
+
+# Reload systemd
+systemctl daemon-reload
+VALIDATE $? "Daemon reload shipping"
+
+# Enable shipping
+systemctl enable shipping &>> "$LOGFILE"
+VALIDATE $? "Enable shipping"
+
+# Install MySQL client
+dnf install mysql -y &>> "$LOGFILE"
+VALIDATE $? "Install mysql client"
+
+# Check schema
+if [ ! -f /app/schema/shipping.sql ]; then
+    echo -e "${R}Shipping SQL schema not found${N}"
+    exit 1
+fi
+
+# Load shipping data
+if [ -z "$MYSQL_PASSWORD" ]; then
+    echo -e "${R}Set MYSQL_PASSWORD environment variable before running${N}"
+    exit 1
+fi
+
+mysql -h "$MYSQL_HOST" \
+-u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
+< /app/schema/shipping.sql &>> "$LOGFILE"
+
+VALIDATE $? "Loading shipping data"
+
+# Restart shipping
+systemctl restart shipping &>> "$LOGFILE"
+VALIDATE $? "Restart shipping"
+
+# Verify shipping
+systemctl is-active --quiet shipping
+VALIDATE $? "Shipping service status"
+
+echo -e "${G}Shipping installation completed successfully!${N}"
