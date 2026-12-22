@@ -1,87 +1,108 @@
+
 #!/bin/bash
 
-DATE=$(date +%F)
-SCRIPT_NAME=$0
-LOGFILE=/tmp/$SCRIPT_NAME-$DATE.log
-USERID=$(id -u)
-Mongodb_Host=mongodb.manacars.shop
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-VALIDATE(){
+LOGFILE="/tmp/dispatch.log"
 
-    if [ $1 -ne 0 ]
-    then
-        echo -e " $2.... $R FAILURE $N"
-    else 
-        echo -e "$2.... $G SUCCESS $N"
-    fi 
-}
-
-if [ $USERID -ne 0 ]
-then 
-    echo -e " $R ERROR: You are not the root user $N"
-else 
-    echo -e "$G You are the root user $N"
-fi 
-
-
-dnf install golang -y &>> $LOGFILE
-
-VALIDATE $? "Install goland"
-
-id roboshop &>> $LOGFILE
-if [ $? -ne 0 ]
-then 
-    useradd roboshop 
-    echo -e " $G roboshop user creation $N"
-else
-    echo -e " already roboshop user exist $Y Skipping $N"
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${R}Please run with sudo${N}"
+    exit 1
 fi
 
-mkdir -p /app
+echo -e "${G}You are the root user${N}"
 
-VALIDATE $? " creating directories"
+run() {
+    local message="$1"
+    shift
 
-curl -L -o /tmp/dispatch.zip https://roboshop-artifacts.s3.amazonaws.com/dispatch.zip  &>> $LOGFILE
+    echo -ne "${Y}${message}.... ${N}"
 
-VALIDATE $? " downloading files"
+    if "$@" >> "$LOGFILE" 2>&1; then
+        echo -e "${G}SUCCESS${N}"
+    else
+        echo -e "${R}FAILURE${N}"
+        echo -e "${R}Check log: $LOGFILE${N}"
+        exit 1
+    fi
+}
 
-cd /app 
-unzip -o /tmp/dispatch.zip &>> $LOGFILE
+# Install Golang
+run "Install Golang" dnf install golang -y
 
-VALIDATE $? " unzip files"
+# Create Roboshop user
+echo -e "${Y}Roboshop user creation${N}"
 
-cd /app 
+if id roboshop >/dev/null 2>&1; then
+    echo -e "${G}User already exists${N}"
+else
+    run "Create roboshop user" useradd --system --home /app --shell /sbin/nologin roboshop
+fi
 
-go mod init dispatch &>> $LOGFILE
+# Create directories
+run "Creating directories" mkdir -p /app
 
-VALIDATE $? " go mod init dispatch"
+# Download dispatch application
+run "Downloading files" curl -fL \
+https://roboshop-artifacts.s3.amazonaws.com/dispatch-v3.zip \
+-o /tmp/dispatch.zip
 
-go get &>> $LOGFILE
+# Unzip files
+run "Unzip files" unzip -o /tmp/dispatch.zip -d /app
 
-VALIDATE $? " go get"
+cd /app
 
+# Initialize Go module if needed
+if [ ! -f go.mod ]; then
+    run "Go mod init dispatch" go mod init dispatch
+fi
 
-go build  &>> $LOGFILE
+# Download dependencies
+run "Go get" go mod tidy
 
-VALIDATE $? "go build"
+# Build application
+run "Go build" go build -o /app/dispatch .
 
-cp /home/centos/roboshop-shell/dispatch.service /etc/systemd/system/dispatch.service 
+# Create systemd service
+echo -e "${Y}Creating dispatch.service....${N}"
 
-VALIDATE $? " copying files"
+cat > /etc/systemd/system/dispatch.service <<'EOF'
+[Unit]
+Description=Dispatch Service
+After=network.target
 
-systemctl daemon-reload &>> $LOGFILE
+[Service]
+User=roboshop
+WorkingDirectory=/app
+Environment=PORT=8080
+ExecStart=/app/dispatch
+SyslogIdentifier=dispatch
+Restart=always
 
-VALIDATE $? "Daemon-reload"
+[Install]
+WantedBy=multi-user.target
+EOF
 
-systemctl enable dispatch &>> $LOGFILE
-systemctl start dispatch 
+chown -R roboshop:roboshop /app
 
+echo -e "${G}dispatch.service created${N}"
 
-VALIDATE $? "Enable and start dispatch"
+# Systemd reload
+run "Daemon reload" systemctl daemon-reload
 
+# Enable service
+run "Enable dispatch" systemctl enable dispatch
 
+# Start service
+run "Start dispatch" systemctl start dispatch
 
+echo -e "${G}Dispatch installation completed${N}"
+
+systemctl status dispatch --no-pager
