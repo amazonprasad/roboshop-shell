@@ -1,77 +1,55 @@
-
 #!/bin/bash
 
-# Roboshop MySQL Installation
-
-DATE=$(date +%F)
-SCRIPT_NAME=$(basename "$0")
-LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# Colours
+ID=$(id -u)
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
+MONGDB_HOST=mongodb.manacars.shop
 
-# Validation function
-VALIDATE() {
-    STATUS=$1
-    MESSAGE=$2
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
 
-    if [ "$STATUS" -ne 0 ]; then
-        echo -e "$MESSAGE....${R}FAILURE${N}"
-        echo -e "${Y}Check log: $LOGFILE${N}"
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
+
+VALIDATE(){
+    if [ $1 -ne 0 ]
+    then
+        echo -e "$2 ... $R FAILED $N"
         exit 1
     else
-        echo -e "$MESSAGE....${G}SUCCESS${N}"
+        echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-# Root validation
-if [ "$(id -u)" -ne 0 ]; then
-    echo -e "${R}Please run as root${N}"
-    exit 1
-fi
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
+else
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
 
-echo -e "${G}You are the root user${N}"
+dnf module disable mysql -y &>> $LOGFILE
 
-# Check repository file
-if [ ! -f "$SCRIPT_DIR/mysql.repo" ]; then
-    echo -e "${R}mysql.repo file not found in $SCRIPT_DIR${N}"
-    exit 1
-fi
+VALIDATE $? "Disable current MySQL version"
 
-# Disable default MySQL module
-dnf module disable mysql -y &>> "$LOGFILE"
-VALIDATE $? "Disable mysql"
+cp mysql.repo /etc/yum.repos.d/mysql.repo &>> $LOGFILE
 
-# Copy MySQL repository
-cp "$SCRIPT_DIR/mysql.repo" /etc/yum.repos.d/mysql.repo
-VALIDATE $? "Copying mysql repo"
+VALIDATE $? "Copied MySQl repo"
 
-# Clean cache
-dnf clean all &>> "$LOGFILE"
-VALIDATE $? "Cleaning yum cache"
+dnf install mysql-community-server -y &>> $LOGFILE
 
-# Install MySQL
-dnf install mysql-community-server -y &>> "$LOGFILE"
-VALIDATE $? "Install mysql"
+VALIDATE $? "Installing MySQL Server"
 
-# Enable MySQL
-systemctl enable mysqld &>> "$LOGFILE"
-VALIDATE $? "Enable mysql"
+systemctl enable mysqld &>> $LOGFILE
 
-# Start MySQL
-systemctl start mysqld &>> "$LOGFILE"
-VALIDATE $? "Start mysql"
+VALIDATE $? "Enabling MySQL Server"
 
-# Check MySQL status
-systemctl is-active --quiet mysqld
-VALIDATE $? "MySQL service status"
+systemctl start mysqld &>> $LOGFILE
 
-# Set MySQL password
-mysql -e "ALTER USER 'root'@'localhost' IDENTIFIED BY 'RoboShop@123';" &>> "$LOGFILE"
-VALIDATE $? "Set mysql password"
+VALIDATE $? "Starting  MySQL Server"
 
-echo -e "${G}MySQL installation completed successfully!${N}"
+mysql_secure_installation --set-root-pass RoboShop@1 &>> $LOGFILE
+
+VALIDATE $? "Setting  MySQL root password"
