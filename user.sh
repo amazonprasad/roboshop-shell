@@ -1,141 +1,98 @@
-
 #!/bin/bash
 
-# Roboshop User Service Installation
-
-DATE=$(date +%F)
-SCRIPT_NAME=$(basename "$0")
-LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# Colours
+ID=$(id -u)
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
+MONGDB_HOST=mongodb.manacars.shop
 
-MONGODB_HOST="mongodb.manacars.shop"
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
 
-# Validation function
-VALIDATE() {
-    STATUS=$1
-    MESSAGE=$2
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
 
-    if [ "$STATUS" -ne 0 ]; then
-        echo -e "$MESSAGE....${R}FAILURE${N}"
-        echo -e "${Y}Check log: $LOGFILE${N}"
+VALIDATE(){
+    if [ $1 -ne 0 ]
+    then
+        echo -e "$2 ... $R FAILED $N"
         exit 1
     else
-        echo -e "$MESSAGE....${G}SUCCESS${N}"
+        echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-# Root validation
-if [ "$(id -u)" -ne 0 ]; then
-    echo -e "${R}ERROR: Please run as root${N}"
-    exit 1
-fi
-
-echo -e "${G}You are the root user${N}"
-
-# Check required files
-for FILE in user.service mongodb.repo; do
-    if [ ! -f "$SCRIPT_DIR/$FILE" ]; then
-        echo -e "${R}Required file missing: $SCRIPT_DIR/$FILE${N}"
-        exit 1
-    fi
-done
-
-# Disable NodeJS
-dnf module disable nodejs -y &>> "$LOGFILE"
-VALIDATE $? "Disable Nodejs"
-
-# Enable NodeJS 18
-dnf module enable nodejs:18 -y &>> "$LOGFILE"
-VALIDATE $? "Enable Nodejs"
-
-# Install NodeJS
-dnf install nodejs -y &>> "$LOGFILE"
-VALIDATE $? "Install Nodejs"
-
-# Create roboshop user
-if id roboshop &>> "$LOGFILE"; then
-    echo -e "Roboshop user already exists ${Y}SKIPPING${N}"
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
 else
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
+
+dnf module disable nodejs -y &>> $LOGFILE
+
+VALIDATE $? "Disabling current NodeJS"
+
+dnf module enable nodejs:18 -y  &>> $LOGFILE
+
+VALIDATE $? "Enabling NodeJS:18"
+
+dnf install nodejs -y  &>> $LOGFILE
+
+VALIDATE $? "Installing NodeJS:18"
+
+id roboshop #if roboshop user does not exist, then it is failure
+if [ $? -ne 0 ]
+then
     useradd roboshop
-    VALIDATE $? "Roboshop user creation"
+    VALIDATE $? "roboshop user creation"
+else
+    echo -e "roboshop user already exist $Y SKIPPING $N"
 fi
 
-# Create application directory
 mkdir -p /app
-VALIDATE $? "Creating directory app"
 
-# Download application
-curl -fL -o /tmp/user.zip \
-https://roboshop-artifacts.s3.amazonaws.com/user.zip \
-&>> "$LOGFILE"
+VALIDATE $? "creating app directory"
 
-VALIDATE $? "Downloading user files"
+curl -o /tmp/user.zip https://roboshop-builds.s3.amazonaws.com/user.zip  &>> $LOGFILE
 
-# Change directory
+VALIDATE $? "Downloading user application"
+
 cd /app
-VALIDATE $? "Changing directory"
 
-# Extract application
-unzip -o /tmp/user.zip &>> "$LOGFILE"
-VALIDATE $? "Unzipping files"
+unzip -o /tmp/user.zip  &>> $LOGFILE
 
-# Install npm packages
-cd /app
-npm install &>> "$LOGFILE"
-VALIDATE $? "Installing npm packages"
+VALIDATE $? "unzipping user"
 
-# Change ownership
-chown -R roboshop:roboshop /app
-VALIDATE $? "Changing ownership"
+npm install  &>> $LOGFILE
 
-# Copy user service
-cp "$SCRIPT_DIR/user.service" \
-/etc/systemd/system/user.service
+VALIDATE $? "Installing dependencies"
 
-VALIDATE $? "Copying user service"
+cp /home/centos/roboshop-shell/user.service /etc/systemd/system/user.service
 
-# Reload systemd
-systemctl daemon-reload
-VALIDATE $? "Daemon reload"
+VALIDATE $? "Copying user service file"
 
-# Enable user service
-systemctl enable user &>> "$LOGFILE"
-VALIDATE $? "Enable user service"
+systemctl daemon-reload &>> $LOGFILE
 
-# Start user service
-systemctl restart user &>> "$LOGFILE"
-VALIDATE $? "Starting user service"
+VALIDATE $? "user daemon reload"
 
-# Verify user service
-systemctl is-active --quiet user
-VALIDATE $? "User service status"
+systemctl enable user &>> $LOGFILE
 
-# Copy MongoDB repository
-cp "$SCRIPT_DIR/mongodb.repo" \
-/etc/yum.repos.d/mongo.repo
+VALIDATE $? "Enable user"
 
-VALIDATE $? "Copying mongodb repo"
+systemctl start user &>> $LOGFILE
 
-# Install MongoDB shell
-dnf install mongodb-org-shell -y &>> "$LOGFILE"
-VALIDATE $? "Installing MongoDB shell"
+VALIDATE $? "Starting user"
 
-# Check schema file
-if [ ! -f /app/schema/user.js ]; then
-    echo -e "${R}User schema file not found${N}"
-    exit 1
-fi
+cp /home/centos/roboshop-shell/mongo.repo /etc/yum.repos.d/mongo.repo
 
-# Load user schema into MongoDB
-mongo --host "$MONGODB_HOST" \
-</app/schema/user.js &>> "$LOGFILE"
+VALIDATE $? "copying mongodb repo"
 
-VALIDATE $? "Loading user schema into MongoDB"
+dnf install mongodb-org-shell -y &>> $LOGFILE
 
-echo -e "${G}User installation completed successfully!${N}"
+VALIDATE $? "Installing MongoDB client"
+
+mongo --host $MONGDB_HOST </app/schema/user.js &>> $LOGFILE
+
+VALIDATE $? "Loading user data into MongoDB"
