@@ -1,155 +1,93 @@
-
 #!/bin/bash
 
-set -e
-
+ID=$(id -u)
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-LOGFILE="/tmp/shipping.log"
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
 
-MYSQL_HOST="mysql.manacars.shop"
-MYSQL_USER="shipping"
-MYSQL_PASSWORD='RoboShop@1'
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
 
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${R}Please run with sudo${N}"
-    exit 1
-fi
-
-echo -e "${G}You are the root user${N}"
-
-run() {
-    local message="$1"
-    shift
-
-    echo -ne "${Y}${message}.... ${N}"
-
-    if "$@" >> "$LOGFILE" 2>&1; then
-        echo -e "${G}SUCCESS${N}"
-    else
-        echo -e "${R}FAILURE${N}"
-        echo -e "${R}Check log: $LOGFILE${N}"
+VALIDATE(){
+    if [ $1 -ne 0 ]
+    then
+        echo -e "$2 ... $R FAILED $N"
         exit 1
+    else
+        echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-# Install Maven
-run "Install Maven" dnf install maven -y
-
-# Create Roboshop user
-if id roboshop >/dev/null 2>&1; then
-    echo -e "${G}Roboshop user already exists SKIPPING${N}"
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
 else
-    run "Roboshop user creation" useradd --system --home /app --shell /sbin/nologin roboshop
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
+
+dnf install maven -y &>> $LOGFILE
+
+id roboshop #if roboshop user does not exist, then it is failure
+if [ $? -ne 0 ]
+then
+    useradd roboshop
+    VALIDATE $? "roboshop user creation"
+else
+    echo -e "roboshop user already exist $Y SKIPPING $N"
 fi
 
-# Create application directory
-run "Creating app directory" mkdir -p /app
+mkdir -p /app
 
-# Download application
-run "Downloading files" curl -fL \
-https://roboshop-artifacts.s3.amazonaws.com/shipping-v3.zip \
--o /tmp/shipping.zip
+VALIDATE $? "creating app directory"
+
+curl -L -o /tmp/shipping.zip https://roboshop-builds.s3.amazonaws.com/shipping.zip &>> $LOGFILE
+
+VALIDATE $? "Downloading shipping"
 
 cd /app
 
-echo -e "${G}Moving to app directory....SUCCESS${N}"
+VALIDATE $? "moving to app directory"
 
-# Unzip application
-run "Unzip files" unzip -o /tmp/shipping.zip -d /app
+unzip -o /tmp/shipping.zip &>> $LOGFILE
 
-# Maven build
-run "Maven clean package" mvn clean package
+VALIDATE $? "unzipping shipping"
 
-# Copy JAR
-run "Copy jar file" cp /app/target/shipping-1.0.jar /app/shipping.jar
+mvn clean package &>> $LOGFILE
 
-# Ownership
-run "Changing ownership" chown -R roboshop:roboshop /app
+VALIDATE $? "Installing dependencies"
 
-# Create service
-echo -e "${Y}Creating shipping.service....${N}"
+mv target/shipping-1.0.jar shipping.jar &>> $LOGFILE
 
-cat > /etc/systemd/system/shipping.service <<'EOF'
-[Unit]
-Description=Shipping Service
-After=network.target
+VALIDATE $? "renaming jar file"
 
-[Service]
-User=roboshop
-WorkingDirectory=/app
-Environment=CART_ENDPOINT=cart.manacars.shop:8080
-Environment=DB_HOST=mysql.manacars.shop
-ExecStart=/bin/java -jar /app/shipping.jar
-SyslogIdentifier=shipping
-Restart=always
+cp /home/centos/roboshop-shell/shipping.service /etc/systemd/system/shipping.service &>> $LOGFILE
 
-[Install]
-WantedBy=multi-user.target
-EOF
+VALIDATE $? "copying shipping service"
 
-echo -e "${G}Shipping service created${N}"
+systemctl daemon-reload &>> $LOGFILE
 
-run "Daemon reload shipping" systemctl daemon-reload
-run "Enable shipping" systemctl enable shipping
+VALIDATE $? "deamon reload"
 
-# Install MySQL client
-run "Install mysql client" dnf install mysql -y
+systemctl enable shipping  &>> $LOGFILE
 
-# DNS check
-echo -ne "${Y}Checking MySQL DNS.... ${N}"
+VALIDATE $? "enable shipping"
 
-if getent hosts "$MYSQL_HOST" >/dev/null 2>&1; then
-    echo -e "${G}SUCCESS${N}"
-else
-    echo -e "${R}FAILURE: DNS issue${N}"
-    exit 1
-fi
+systemctl start shipping &>> $LOGFILE
 
-# Port check
-echo -ne "${Y}Checking MySQL port 3306.... ${N}"
+VALIDATE $? "start shipping"
 
-if timeout 5 bash -c "echo > /dev/tcp/$MYSQL_HOST/3306" 2>/dev/null; then
-    echo -e "${G}SUCCESS${N}"
-else
-    echo -e "${R}FAILURE: Port 3306 not reachable${N}"
-    exit 1
-fi
+dnf install mysql -y &>> $LOGFILE
 
-# MySQL connection
-echo -ne "${Y}Testing MySQL connection.... ${N}"
+VALIDATE $? "install MySQL client"
 
-if mysql --connect-timeout=5 \
-    -h "$MYSQL_HOST" \
-    -u "$MYSQL_USER" \
-    "-p$MYSQL_PASSWORD" \
-    -e "SELECT 1;" >> "$LOGFILE" 2>&1; then
-    echo -e "${G}SUCCESS${N}"
-else
-    echo -e "${R}FAILURE: MySQL authentication or host permission issue${N}"
-    tail -n 5 "$LOGFILE"
-    exit 1
-fi
+mysql -h mysql.manacars.shop -uroot -pRoboShop@1 < /app/schema/shipping.sql &>> $LOGFILE
 
-# Schema import
-SCHEMA="/app/schema/shipping.sql"
+VALIDATE $? "loading shipping data"
 
-if [ ! -f "$SCHEMA" ]; then
-    echo -e "${R}Schema file not found: $SCHEMA${N}"
-    exit 1
-fi
+systemctl restart shipping &>> $LOGFILE
 
-run "Loading shipping data" mysql \
-    -h "$MYSQL_HOST" \
-    -u "$MYSQL_USER" \
-    "-p$MYSQL_PASSWORD" < "$SCHEMA"
-
-# Restart service
-run "Restart shipping" systemctl restart shipping
-
-echo -e "${G}Shipping installation completed successfully${N}"
-
-systemctl status shipping --no-pager
+VALIDATE $? "restart shipping"
