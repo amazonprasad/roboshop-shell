@@ -1,60 +1,67 @@
 #!/bin/bash
- DATE=$(date +%F)
- USERID=$(id -u)
- R="\e[31m"
- G="\e[32m"
- N="\e[0m"
- LOGFILE=/tmp/$0.log
- VALIDATE(){
+
+ID=$(id -u)
+R="\e[31m"
+G="\e[32m"
+Y="\e[33m"
+N="\e[0m"
+MONGDB_HOST=mongodb.manacars.shop
+
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
+
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
+
+VALIDATE(){
     if [ $1 -ne 0 ]
     then
-        echo -e " $2... $R FAILURE $N"
-        exit 1 
-    else 
-        echo -e " $2... $G SUCCESS $N"
+        echo -e "$2 ... $R FAILED $N"
+        exit 1
+    else
+        echo -e "$2 ... $G SUCCESS $N"
     fi
- }
+}
 
-if [ $USERID -ne 0 ]
-then 
-    echo -e " $R ERROR: Your are not the root user $N"
-    exit 1
-else 
-    echo -e " $G YOur are the root user $N"
-fi 
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
+else
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
 
-dnf install nginx -y &>>$LOGFILE
+dnf install nginx -y &>> $LOGFILE
 
 VALIDATE $? "Installing nginx"
 
-systemctl enable nginx  &>>$LOGFILE
+systemctl enable nginx &>> $LOGFILE
 
-VALIDATE $? "enable nginx"
+VALIDATE $? "Enable nginx"
 
-systemctl start nginx  &>>$LOGFILE
+systemctl start nginx &>> $LOGFILE
 
-VALIDATE $? "start nginx"
+VALIDATE $? "Starting Nginx"
 
-rm -rf /usr/share/nginx/html/*  &>>$LOGFILE
+rm -rf /usr/share/nginx/html/* &>> $LOGFILE
 
-VALIDATE $? "removing htmml directory"
+VALIDATE $? "removed default website"
 
-curl -o /tmp/frontend.zip https://roboshop-artifacts.s3.amazonaws.com/frontend.zip  &>>$LOGFILE
+curl -o /tmp/web.zip https://roboshop-builds.s3.amazonaws.com/web.zip &>> $LOGFILE
 
-VALIDATE $? "downloading the fronted files"
+VALIDATE $? "Downloaded web application"
 
-cd /usr/share/nginx/html  
+cd /usr/share/nginx/html &>> $LOGFILE
 
-unzip -o /tmp/frontend.zip &>>$LOGFILE
+VALIDATE $? "moving nginx html directory"
 
-VALIDATE $? "uzip the files"
+unzip -o /tmp/web.zip &>> $LOGFILE
 
-cp /home/centos/roboshop-shell/roboshop.conf /etc/nginx/default.d/roboshop.conf &>>$LOGFILE
+VALIDATE $? "unzipping web"
 
-VALIDATE $? "Copying the files" 
+cp /home/centos/roboshop-shell/roboshop.conf /etc/nginx/default.d/roboshop.conf &>> $LOGFILE
 
-systemctl restart nginx  &>>$LOGFILE
+VALIDATE $? "copied roboshop reverse proxy config"
 
-VALIDATE $? "restart nginx"
+systemctl restart nginx &>> $LOGFILE
 
-
+VALIDATE $? "restarted nginx"
