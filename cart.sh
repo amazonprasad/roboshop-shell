@@ -1,115 +1,87 @@
-
 #!/bin/bash
 
-# Roboshop Cart Installation
-
-DATE=$(date +%F)
-SCRIPT_NAME=$(basename "$0")
-LOGFILE="/tmp/${SCRIPT_NAME}-${DATE}.log"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# Colours
+ID=$(id -u)
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-# Validation function
-VALIDATE() {
-    STATUS=$1
-    MESSAGE=$2
 
-    if [ "$STATUS" -ne 0 ]; then
-        echo -e "$MESSAGE....${R}FAILURE${N}"
-        echo -e "${Y}Check log: $LOGFILE${N}"
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
+
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
+
+VALIDATE(){
+    if [ $1 -ne 0 ]
+    then
+        echo -e "$2 ... $R FAILED $N"
         exit 1
     else
-        echo -e "$MESSAGE....${G}SUCCESS${N}"
+        echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-# Root validation
-if [ "$(id -u)" -ne 0 ]; then
-    echo -e "${R}ERROR: Please run as root${N}"
-    exit 1
-fi
-
-echo -e "${G}You are the root user${N}"
-
-# Check required service file
-if [ ! -f "$SCRIPT_DIR/cart.service" ]; then
-    echo -e "${R}cart.service file not found in $SCRIPT_DIR${N}"
-    exit 1
-fi
-
-# Disable NodeJS
-dnf module disable nodejs -y &>> "$LOGFILE"
-VALIDATE $? "Disable nodejs"
-
-# Enable NodeJS 18
-dnf module enable nodejs:18 -y &>> "$LOGFILE"
-VALIDATE $? "Enable Nodejs"
-
-# Install NodeJS
-dnf install nodejs -y &>> "$LOGFILE"
-VALIDATE $? "Install Nodejs"
-
-# Create roboshop user
-if id roboshop &>> "$LOGFILE"; then
-    echo -e "${Y}Roboshop user already exists SKIPPING${N}"
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
 else
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
+
+dnf module disable nodejs -y &>> $LOGFILE
+
+VALIDATE $? "Disabling current NodeJS"
+
+dnf module enable nodejs:18 -y  &>> $LOGFILE
+
+VALIDATE $? "Enabling NodeJS:18"
+
+dnf install nodejs -y  &>> $LOGFILE
+
+VALIDATE $? "Installing NodeJS:18"
+
+id roboshop #if roboshop user does not exist, then it is failure
+if [ $? -ne 0 ]
+then
     useradd roboshop
-    VALIDATE $? "Roboshop user creation"
+    VALIDATE $? "roboshop user creation"
+else
+    echo -e "roboshop user already exist $Y SKIPPING $N"
 fi
 
-# Create application directory
 mkdir -p /app
-VALIDATE $? "Creating directory"
 
-# Download cart application
-curl -fL -o /tmp/cart.zip \
-https://roboshop-artifacts.s3.amazonaws.com/cart.zip \
-&>> "$LOGFILE"
+VALIDATE $? "creating app directory"
 
-VALIDATE $? "Downloading roboshop files"
+curl -o /tmp/cart.zip https://roboshop-builds.s3.amazonaws.com/cart.zip  &>> $LOGFILE
 
-# Change directory
+VALIDATE $? "Downloading cart application"
+
 cd /app
-VALIDATE $? "Changing directory"
 
-# Extract files
-unzip -o /tmp/cart.zip &>> "$LOGFILE"
-VALIDATE $? "Unzip files"
+unzip -o /tmp/cart.zip  &>> $LOGFILE
 
-# Install npm packages
-cd /app
-npm install &>> "$LOGFILE"
-VALIDATE $? "Install npm packages"
+VALIDATE $? "unzipping cart"
 
-# Change ownership
-chown -R roboshop:roboshop /app
-VALIDATE $? "Changing ownership"
+npm install  &>> $LOGFILE
 
-# Copy cart service
-cp "$SCRIPT_DIR/cart.service" \
-/etc/systemd/system/cart.service
+VALIDATE $? "Installing dependencies"
 
-VALIDATE $? "Copying cart service"
+# use absolute, because cart.service exists there
+cp /home/centos/roboshop-shell/cart.service /etc/systemd/system/cart.service &>> $LOGFILE
 
-# Reload systemd
-systemctl daemon-reload
-VALIDATE $? "Daemon reload"
+VALIDATE $? "Copying cart service file"
 
-# Enable cart service
-systemctl enable cart &>> "$LOGFILE"
+systemctl daemon-reload &>> $LOGFILE
+
+VALIDATE $? "cart daemon reload"
+
+systemctl enable cart &>> $LOGFILE
+
 VALIDATE $? "Enable cart"
 
-# Start cart service
-systemctl restart cart &>> "$LOGFILE"
-VALIDATE $? "Start cart"
+systemctl start cart &>> $LOGFILE
 
-# Verify cart service
-systemctl is-active --quiet cart
-VALIDATE $? "Cart service status"
-
-echo -e "${G}Cart installation completed successfully!${N}"
+VALIDATE $? "Starting cart"
