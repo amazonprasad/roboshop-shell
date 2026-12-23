@@ -1,102 +1,76 @@
-
 #!/bin/bash
 
-set -e
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
+ID=$(id -u)
 R="\e[31m"
 G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
+MONGDB_HOST=mongodb.manacars.shop
 
-LOGFILE="/tmp/payment.log"
+TIMESTAMP=$(date +%F-%H-%M-%S)
+LOGFILE="/tmp/$0-$TIMESTAMP.log"
 
-echo -e "${G}You are the root user${N}"
+echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
 
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${R}Please run with sudo${N}"
-    exit 1
-fi
-
-run() {
-    local message="$1"
-    shift
-
-    echo -ne "${Y}${message}.... ${N}"
-
-    if "$@" >> "$LOGFILE" 2>&1; then
-        echo -e "${G}SUCCESS${N}"
-    else
-        echo -e "${R}FAILURE${N}"
-        echo -e "${R}Check log: $LOGFILE${N}"
+VALIDATE(){
+    if [ $1 -ne 0 ]
+    then
+        echo -e "$2 ... $R FAILED $N"
         exit 1
+    else
+        echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-# Install Python
-run "Install Python" dnf install python3 -y
-
-# Create Roboshop user
-echo -e "${Y}Roboshop user creation${N}"
-
-if id roboshop >/dev/null 2>&1; then
-    echo -e "${G}User already exists${N}"
+if [ $ID -ne 0 ]
+then
+    echo -e "$R ERROR:: Please run this script with root access $N"
+    exit 1 # you can give other than 0
 else
-    run "Create roboshop user" useradd --system --home /app --shell /sbin/nologin roboshop
+    echo "You are root user"
+fi # fi means reverse of if, indicating condition end
+
+dnf install python36 gcc python3-devel -y &>> $LOGFILE
+
+id roboshop #if roboshop user does not exist, then it is failure
+if [ $? -ne 0 ]
+then
+    useradd roboshop
+    VALIDATE $? "roboshop user creation"
+else
+    echo -e "roboshop user already exist $Y SKIPPING $N"
 fi
 
-# Create application directory
-run "Creating app directory" mkdir -p /app
+mkdir -p /app &>> $LOGFILE
 
-# Download payment application
-run "Downloading files" curl -fL \
-https://roboshop-artifacts.s3.amazonaws.com/payment-v3.zip \
--o /tmp/payment.zip
+VALIDATE $? "creating app directory"
 
-# Unzip files
-run "Unzip files" unzip -o /tmp/payment.zip -d /app
+curl -L -o /tmp/payment.zip https://roboshop-builds.s3.amazonaws.com/payment.zip &>> $LOGFILE
 
-# Install requirements
-run "Install required packages" pip3 install -r /app/requirements.txt
+VALIDATE $? "Downloading payment"
 
-# Create payment service
-echo -e "${Y}Creating payment.service....${N}"
+cd /app
 
-cat > /etc/systemd/system/payment.service <<'EOF'
-[Unit]
-Description=Payment Service
-After=network.target
+unzip -o /tmp/payment.zip &>> $LOGFILE
 
-[Service]
-User=roboshop
-WorkingDirectory=/app
-Environment=CART_HOST=cart.manacars.shop
-Environment=CART_PORT=8080
-Environment=USER_HOST=user.manacars.shop
-Environment=USER_PORT=8080
-Environment=AMQP_HOST=rabbitmq.manacars.shop
-Environment=AMQP_USER=roboshop
-Environment=AMQP_PASS=YOUR_RABBITMQ_PASSWORD
-ExecStart=/usr/bin/python3 /app/payment.py
-SyslogIdentifier=payment
-Restart=always
+VALIDATE $? "unzipping payment"
 
-[Install]
-WantedBy=multi-user.target
-EOF
+pip3.6 install -r requirements.txt &>> $LOGFILE
 
-chown -R roboshop:roboshop /app
+VALIDATE $? "Installing Dependencies"
 
-echo -e "${G}payment.service created${N}"
+cp /home/centos/roboshop-shell/payment.service /etc/systemd/system/payment.service &>> $LOGFILE
 
-# Reload systemd
-run "Daemon reload payment" systemctl daemon-reload
+VALIDATE $? "Copying payment service"
 
-# Enable and start service
-run "Enable payment" systemctl enable payment
-run "Start payment" systemctl start payment
+systemctl daemon-reload &>> $LOGFILE
 
-echo -e "${G}Payment service installation completed${N}"
+VALIDATE $? "daemon reaload"
 
-systemctl status payment --no-pager
+systemctl enable payment  &>> $LOGFILE
+
+VALIDATE $? "Enable payment"
+
+systemctl start payment &>> $LOGFILE
+
+VALIDATE $? "Start payment"
