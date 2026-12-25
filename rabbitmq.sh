@@ -1,59 +1,74 @@
 #!/bin/bash
 
 ID=$(id -u)
+
 R="\e[31m"
 G="\e[32m"
-Y="\e[33m"
 N="\e[0m"
-MONGDB_HOST=mongodb.manacars.shop
 
 TIMESTAMP=$(date +%F-%H-%M-%S)
-LOGFILE="/tmp/$0-$TIMESTAMP.log"
+LOGFILE="/tmp/rabbitmq-$TIMESTAMP.log"
 
-echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
-
-VALIDATE(){
-    if [ $1 -ne 0 ]
-    then
+VALIDATE() {
+    if [ "$1" -ne 0 ]; then
         echo -e "$2 ... $R FAILED $N"
+        echo "Check log file: $LOGFILE"
         exit 1
     else
         echo -e "$2 ... $G SUCCESS $N"
     fi
 }
 
-if [ $ID -ne 0 ]
-then
+if [ "$ID" -ne 0 ]; then
     echo -e "$R ERROR:: Please run this script with root access $N"
-    exit 1 # you can give other than 0
+    exit 1
 else
     echo "You are root user"
-fi # fi means reverse of if, indicating condition end
+fi
 
-curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | bash &>> $LOGFILE
+# Download Erlang repository
 
-VALIDATE $? "Downloading erlang script"
+curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | bash &>> "$LOGFILE"
+VALIDATE $? "Downloading Erlang repository"
 
-curl -s https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | bash &>> $LOGFILE
+# Download RabbitMQ repository
 
-VALIDATE $? "Downloading rabbitmq script"
+curl -s https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | bash &>> "$LOGFILE"
+VALIDATE $? "Downloading RabbitMQ repository"
 
-dnf install rabbitmq-server -y  &>> $LOGFILE
+# Install RabbitMQ server
 
+dnf install rabbitmq-server -y &>> "$LOGFILE"
 VALIDATE $? "Installing RabbitMQ server"
 
-systemctl enable rabbitmq-server &>> $LOGFILE
+# Enable RabbitMQ service
 
-VALIDATE $? "Enabling rabbitmq server"
+systemctl enable rabbitmq-server &>> "$LOGFILE"
+VALIDATE $? "Enabling RabbitMQ server"
 
-systemctl start rabbitmq-server  &>> $LOGFILE
+# Start RabbitMQ service
 
-VALIDATE $? "Starting rabbitmq server"
+systemctl start rabbitmq-server &>> "$LOGFILE"
+VALIDATE $? "Starting RabbitMQ server"
 
-rabbitmqctl add_user roboshop roboshop123 &>> $LOGFILE
+# Wait for RabbitMQ startup
 
-VALIDATE $? "creating user"
+rabbitmqctl await_startup &>> "$LOGFILE"
+VALIDATE $? "RabbitMQ startup"
 
-rabbitmqctl set_permissions -p / roboshop ".*" ".*" ".*" &>> $LOGFILE
+# Create RabbitMQ user
 
-VALIDATE $? "setting permission"
+if rabbitmqctl list_users 2>/dev/null | grep -q '^roboshop[[:space:]]'; then
+    echo "roboshop user already exists - SKIPPING"
+else
+    rabbitmqctl add_user roboshop roboshop123 &>> "$LOGFILE"
+    VALIDATE $? "Creating RabbitMQ user"
+fi
+
+# Set RabbitMQ permissions
+
+rabbitmqctl set_permissions -p / roboshop ".*" ".*" ".*" &>> "$LOGFILE"
+VALIDATE $? "Setting RabbitMQ permissions"
+
+echo -e "$G RabbitMQ setup completed successfully $N"
+echo "Log file: $LOGFILE"
