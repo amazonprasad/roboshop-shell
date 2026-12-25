@@ -6,9 +6,9 @@ G="\e[32m"
 Y="\e[33m"
 N="\e[0m"
 
-TIMESTAMP=$(date +%F-%H-%M-%S)
-LOGFILE="/tmp/$0-$TIMESTAMP.log"
-exec &>$LOGFILE
+TIMESTAMP=$(date +%F-%H-%M-%S)  &>> $LOGFILE
+LOGFILE="/tmp/$0-$TIMESTAMP.log"  &>> $LOGFILE
+#exec &>$LOGFILE
 
 echo "script stareted executing at $TIMESTAMP" &>> $LOGFILE
 
@@ -31,19 +31,23 @@ else
 fi # fi means reverse of if, indicating condition end
 
 
-dnf install https://rpms.remirepo.net/enterprise/remi-release-8.rpm -y
+#dnf install https://rpms.remirepo.net/enterprise/remi-release-8.rpm -y
 
-VALIDATE $? "Installing Remi release"
+#VALIDATE $? "Installing Remi release"
 
-dnf module enable redis:remi-6.2 -y
+dnf module disable redis -y  &>> $LOGFILE
+
+VALIDATE $? "disabling  redis"
+
+dnf module enable redis:6 -y
 
 VALIDATE $? "enabling redis"
 
-dnf install redis -y
+dnf install redis -y   &>> $LOGFILE
 
 VALIDATE $? "Installing Redis"
 
-sed -i 's/127.0.0.1/0.0.0.0/g' /etc/redis/redis.conf
+sed -i 's/127.0.0.1/0.0.0.0/g' /etc/redis.conf
 
 VALIDATE $? "allowing remote connections"
 
